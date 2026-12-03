@@ -25,10 +25,11 @@ Siguen después: Clarity y Bing por API (fase 3), resumen con IA, PDF y acceso p
 1. **Planear:** en la ficha del cliente → *Redes y contenido* → clic en un día. Sube la imagen, escribe el copy, elige formato y fecha.
 2. **Mandar a aprobación:** el post pasa a *Por aprobar* y el cliente lo ve en su link.
 3. **El cliente responde:** *Aprobado* o *Pidió cambios* (con su comentario y su nombre). Lo ves en la tarjeta del cliente.
-4. **Programar:** lo programas en Meta Business Suite como siempre y lo marcas *Programado en Meta*.
-5. **Publicado:** cuando sale en Instagram, el Hub lo empata solo (mismo día) y le pone sus views.
+4. **Programar:** en *Por programar* dale **Programar**. A su fecha y hora el Hub lo publica solo en Instagram (post, carrusel o historia) y/o Facebook. Puedes cancelarlo o editarlo hasta que salga.
+5. **Publicado:** queda marcado como *Publicado* con el link al post, y cada noche se le jalan sus views.
 
-Meta no permite leer lo programado en Business Suite, por eso el plan vive en el Hub y lo publicado se jala de Instagram.
+Los reels (video) todavía se programan en Meta: ahí usa *Lo programé en Meta*. Meta no deja leer lo programado en Business Suite para Instagram; por eso conviene programar desde el Hub.
+Si algo falla al publicar, el post queda con aviso rojo en *Lo urgente* y en la tarjeta, con el motivo y un botón **Reintentar** (nunca publica dos veces lo que ya salió).
 
 ## Puesta en marcha (una sola vez, ~30 min)
 
@@ -66,9 +67,9 @@ Crea un token **fine-grained** (Settings → Developer settings) con acceso a lo
 
 ### 4b. Meta (Instagram y pauta)
 1. En el **Business Manager de Strove** → Configuración → Usuarios → **Usuarios del sistema** → Agregar: `strove-hub`, rol Empleado.
-2. **Asignar activos:** las cuentas de Instagram y las cuentas publicitarias de cada cliente, solo lectura.
+2. **Asignar activos:** las cuentas de Instagram, las páginas de Facebook (con permiso de **contenido**, para poder publicar) y las cuentas publicitarias de cada cliente (lectura).
 3. Crea una app en **developers.facebook.com** (tipo Empresa) y conéctala al Business Manager.
-4. En el usuario del sistema → **Generar token**, elige la app y los permisos `instagram_basic`, `instagram_manage_insights`, `pages_read_engagement`, `pages_show_list`, `ads_read`. Elige que **no caduque**.
+4. En el usuario del sistema → **Generar token**, elige la app y los permisos `instagram_basic`, `instagram_manage_insights`, `instagram_content_publish`, `pages_read_engagement`, `pages_show_list`, `pages_manage_posts`, `ads_read`. Elige que **no caduque**.
 5. `npx wrangler secret put META_TOKEN`
 6. En `src/clients.js` llena `igUserId` (ID de la cuenta de Instagram profesional), `igUsername` y `adAccountId` (sin `act_`).
 

@@ -280,6 +280,10 @@ details.hist[open] summary{margin-bottom:14px}
 .pc-cap{white-space:pre-wrap;font-size:13px;line-height:1.5;color:#d9d6d0;background:#0f0f0f;border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin-top:10px;max-height:150px;overflow:auto}
 .pc-a{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
 .pc-a .btn{padding:7px 12px;font-size:11px}
+.pc-q{margin-top:10px;font-size:12px;line-height:1.45;padding:8px 11px;border-radius:9px;background:rgba(139,131,230,.1);border:1px solid rgba(139,131,230,.35)}
+.pc-q.err{background:rgba(255,90,78,.08);border-color:rgba(255,90,78,.4)}
+.pc-q a{color:inherit}
+.btn.link{background:none;border-color:transparent;color:var(--mut);text-decoration:underline;text-underline-offset:3px}
 .btn.ghost2{background:none}
 .pdone{margin-top:14px}.pdone summary{cursor:pointer;font-family:var(--mono);font-size:12px;color:var(--mut);margin-bottom:10px}
 .gl{display:flex;flex-direction:column;gap:10px;max-height:62vh;overflow:auto;padding-right:4px}
@@ -655,7 +659,7 @@ function drawChart(series, color) {
 
 
 // ---------------- redes y contenido ----------------
-const PSTATUS = { borrador:'Borrador', por_aprobar:'Por aprobar', cambios:'Cliente pidió cambios', aprobado:'Aprobado', programado:'Programado en Meta', publicado:'Publicado' };
+const PSTATUS = { borrador:'Borrador', por_aprobar:'Por aprobar', cambios:'Cliente pidió cambios', aprobado:'Aprobado', programado:'Programado', publicado:'Publicado' };
 const PFORMAT = { post:'Post', carrusel:'Carrusel', reel:'Reel', historia:'Historia' };
 const PNET = { instagram:'Instagram', facebook:'Facebook', ambas:'Instagram + Facebook' };
 const ymd = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -726,7 +730,7 @@ async function drawCal(d, slug) {
     ${days.map((x) => { const key = ymd(x); const list = byDay[key] || [];
       return `<div class="d ${x.getMonth() !== first.getMonth() ? 'out' : ''} ${key === today ? 'today' : ''}" data-date="${key}"><span class="n">${x.getDate()}</span><span class="add">+</span>
         ${list.map((it) => it.kind === 'plan'
-          ? `<div class="chip sc-${esc(it.status)}" data-id="${it.id}" title="${esc(PSTATUS[it.status])}">${it.has_image ? `<img src="/api/plan/${it.id}/img?v=${encodeURIComponent(it.updated_at)}" alt="">` : ''}<span>${esc(it.title || PFORMAT[it.format])}</span></div>`
+          ? `<div class="chip sc-${esc(it.status)}" data-id="${it.id}" title="${esc(it.publish_state === 'en_cola' ? `Se publica solo a las ${it.time}` : it.publish_state === 'error' ? 'No se publicó: ' + (it.publish_error || '') : PSTATUS[it.status])}">${it.publish_state === 'en_cola' ? '⏱ ' : it.publish_state === 'error' ? '⚠ ' : ''}${it.has_image ? `<img src="/api/plan/${it.id}/img?v=${encodeURIComponent(it.updated_at)}" alt="">` : ''}<span>${esc(it.title || PFORMAT[it.format])}</span></div>`
           : it.kind === 'fb'
           ? `<div class="chip fb" title="Programado en Facebook · ${esc(it.time || '')}\n${esc((it.caption || '').slice(0, 140))}">${it.thumb ? `<img src="${esc(it.thumb)}" alt="">` : ''}<span>FB ${esc(it.time || '')} · programado</span></div>`
           : `<a class="chip ig" href="${esc(it.permalink)}" target="_blank" rel="noopener" title="Publicado en Instagram">${it.thumb ? `<img src="${esc(it.thumb)}" alt="">` : ''}<span>${fmt(it.views ?? it.reach)} views</span></a>`).join('')}
@@ -758,6 +762,7 @@ function openEditor(slug, it, d) {
       <button class="btn" id="edPick">${it.has_image ? 'Cambiar imagen' : 'Subir imagen'}</button><input type="file" id="edFile" accept="image/*" hidden></div>
     <form class="fm" id="edForm">
       <h3>${isNew ? 'nuevo post' : 'editar post'}</h3>
+      ${it.publish_state === 'en_cola' ? `<div class="pc-q">Programado: el Hub lo publica solo el <b>${esc(dShort(it.date))} a las ${esc(it.time || '')}</b>. Lo que cambies aquí sale así.</div>` : it.publish_state === 'error' ? `<div class="pc-q err"><b>No se publicó:</b> ${esc(it.publish_error || '')}</div>` : it.publish_state === 'publicado' && it.published_url ? `<div class="pc-q">Publicado por el Hub · <a href="${esc(it.published_url)}" target="_blank" rel="noopener">verlo ↗</a></div>` : ''}
       ${it.client_comment ? `<div class="cc ${it.status === 'aprobado' ? 'ok' : ''}"><b>${esc(it.reviewed_by || 'Cliente')}:</b> ${esc(it.client_comment)}</div>` : it.status === 'aprobado' && it.reviewed_by ? `<div class="cc ok">Aprobado por <b>${esc(it.reviewed_by)}</b></div>` : ''}
       <div class="row"><label>Fecha<input type="date" name="date" value="${esc(it.date)}" required></label><label>Hora<input type="time" name="time" value="${esc(it.time || '')}"></label></div>
       <div class="row"><label>Red<select name="network">${opt(PNET, it.network)}</select></label><label>Formato<select name="format">${opt(PFORMAT, it.format)}</select></label></div>
@@ -822,16 +827,16 @@ async function drawProg(d, slug) {
   const from = ymd(new Date()); const t = new Date(); t.setDate(t.getDate() + 35); const to = ymd(t);
   const [{ items }, best] = await Promise.all([api(`/api/plan?client=${slug}&from=${from}&to=${to}`), BEST[slug] ? Promise.resolve(BEST[slug]) : api('/api/best-time?client=' + slug).catch(() => ({}))]);
   BEST[slug] = best;
-  const todo = items.filter((i) => !['programado', 'publicado'].includes(i.status));
-  const done = items.filter((i) => i.status === 'programado');
+  const todo = items.filter((i) => !['programado', 'publicado'].includes(i.status) || i.publish_state === 'error');
+  const done = items.filter((i) => i.status === 'programado' && i.publish_state !== 'error');
   const bs = (d.links || []).find((l) => l.label === 'Business Suite');
   const when = (i) => { const x = new Date(i.date + 'T12:00:00'); return `${x.toLocaleDateString('es-MX', { weekday: 'long' })} ${x.getDate()} de ${MESES[x.getMonth()]}`; };
-  el.innerHTML = `<div class="panel-h"><h3>para programar en meta</h3>
+  el.innerHTML = `<div class="panel-h"><h3>por programar</h3>
       <div class="cal-h">${best.hour ? `<span class="eyebrow" title="Promedio de reproducciones por hora, con los últimos ${best.basis} posts">Mejor hora: <b style="color:var(--txt)">${esc(best.hour)}</b></span>` : ''}
       ${bs ? `<a class="btn" href="${esc(bs.href)}" target="_blank" rel="noopener">Abrir Business Suite ↗</a>` : ''}</div></div>
     ${!items.length ? `<div class="empty">No hay posts en las próximas 5 semanas. Sube la parrilla del mes con <b>“Subir parrilla”</b> y aparecen aquí listos para copiar.</div>` : ''}
     ${todo.length ? `<div class="prog">${todo.map((i) => progCard(i, when, best)).join('')}</div>` : items.length ? '<div class="empty">Todo lo de las próximas semanas ya está programado ✓</div>' : ''}
-    ${done.length ? `<details class="pdone"><summary>${done.length} ya programado${done.length > 1 ? 's' : ''} en Meta</summary><div class="prog">${done.map((i) => progCard(i, when, best)).join('')}</div></details>` : ''}`;
+    ${done.length ? `<details class="pdone"><summary>${done.length} ya programado${done.length > 1 ? 's' : ''}</summary><div class="prog">${done.map((i) => progCard(i, when, best)).join('')}</div></details>` : ''}`;
   el.onclick = async (e) => {
     const b = e.target.closest('[data-a]'); if (!b) return;
     const it = items.find((i) => i.id == b.closest('[data-id]').dataset.id); if (!it) return;
@@ -841,6 +846,17 @@ async function drawProg(d, slug) {
     if (a === 'body') copyText(body, 'Caption sin hashtags copiado');
     if (a === 'tags') copyText(tags, 'Hashtags copiados (para el primer comentario)');
     if (a === 'edit') openEditor(slug, it, d);
+    if (a === 'sched' || a === 'now' || a === 'cancel') {
+      b.disabled = true;
+      try {
+        const r = await fetch(`/api/plan/${it.id}/${a === 'cancel' ? 'unschedule' : 'schedule'}`, { method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ time: it.time || best.hour || '', now: a === 'now' }) });
+        const out = await r.json().catch(() => ({}));
+        if (!r.ok) { if (out.past) { b.textContent = 'Publicar ahora'; b.dataset.a = 'now'; } b.disabled = false; return toast(out.error || 'No se pudo'); }
+        toast(a === 'cancel' ? 'Cancelado: ya no se publica solo' : a === 'now' ? 'Se publica en el próximo minuto' : `Listo: se publica solo ${when(out.item)} a las ${out.item.time}`);
+        drawProg(d, slug); drawCal(d, slug);
+      } catch (err) { toast(err.message); b.disabled = false; }
+    }
     if (a === 'done' || a === 'undo') {
       b.disabled = true;
       try { await api('/api/plan/' + it.id, { method: 'PATCH', body: JSON.stringify({ status: a === 'done' ? 'programado' : 'aprobado' }) });
@@ -852,7 +868,8 @@ async function drawProg(d, slug) {
   };
 }
 function progCard(i, when, best) {
-  const st = capStats(i.copy); const done = i.status === 'programado';
+  const st = capStats(i.copy); const done = i.status === 'programado' && i.publish_state !== 'error';
+  const q = i.publish_state; const noAuto = i.format === 'reel' ? 'Los reels todavía se programan en Meta' : (!i.has_image && !i.slides) ? 'Sube la imagen primero' : '';
   return `<div class="pc ${done ? 'is-done' : ''}" data-id="${i.id}">
     <div class="pc-img">${i.has_image ? `<img src="/api/plan/${i.id}/img?v=${encodeURIComponent(i.updated_at)}" alt="">` : '<span class="eyebrow">Sin imagen</span>'}</div>
     <div class="pc-b">
@@ -861,15 +878,19 @@ function progCard(i, when, best) {
       <div class="pc-t">${esc(i.title || PFORMAT[i.format])}</div>
       <div class="pc-m">${esc(PFORMAT[i.format])}${i.slides ? ` · ${i.slides} láminas` : ''} · <span class="${st.warn ? 'bad' : ''}">${esc(st.label)}</span></div>
       <div class="pc-cap">${esc(i.copy || 'Sin caption todavía')}</div>
+      ${q === 'en_cola' ? `<div class="pc-q">⏱ Se publica solo ${esc(when(i))} a las <b>${esc(i.time || '')}</b> en ${esc(PNET[i.network] || 'Instagram')}.</div>`
+        : q === 'error' ? `<div class="pc-q err"><b>No se publicó.</b> ${esc(i.publish_error || '')}</div>` : ''}
       ${i.brief ? `<details class="pc-br"><summary>Guion de láminas</summary><div>${esc(i.brief)}</div></details>` : ''}
       <div class="pc-a">
-        <button class="btn pri" data-a="copy" ${i.copy ? '' : 'disabled'}>Copiar caption</button>
+        ${q === 'en_cola' ? '<button class="btn" data-a="cancel">Cancelar programación</button>'
+          : done ? '' : `<button class="btn pri" data-a="sched" ${noAuto ? `disabled title="${esc(noAuto)}"` : ''}>${q === 'error' ? 'Reintentar' : 'Programar'}</button>`}
+        <button class="btn" data-a="copy" ${i.copy ? '' : 'disabled'}>Copiar caption</button>
         <button class="btn" data-a="body" ${i.copy ? '' : 'disabled'} title="Para poner los hashtags en el primer comentario">Sin hashtags</button>
         <button class="btn" data-a="tags" ${/#/.test(i.copy || '') ? '' : 'disabled'}>Solo hashtags</button>
         ${i.slides ? `<button class="btn" data-a="dl">Descargar láminas</button>` : i.has_image ? `<button class="btn" data-a="dl">Descargar imagen</button>` : ''}
         <button class="btn" data-a="up">${i.slides ? 'Cambiar láminas' : 'Subir láminas'}</button>
         <button class="btn ghost2" data-a="edit">Editar</button>
-        ${done ? '<button class="btn" data-a="undo">Desmarcar</button>' : '<button class="btn pur" data-a="done">Ya lo programé ✓</button>'}
+        ${q === 'en_cola' ? '' : done ? '<button class="btn" data-a="undo">Desmarcar</button>' : `<button class="btn link" data-a="done" title="Si lo programaste directo en Meta">Lo programé en Meta</button>`}
       </div>
     </div></div>`;
 }

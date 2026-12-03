@@ -52,7 +52,7 @@ async function savePosts(env, client, posts) {
 // Empata lo planeado con lo que ya salió en Instagram (mismo día; si hay varios, el de copy más parecido)
 export async function matchPlan(env, client) {
   const { results: plan } = await env.DB.prepare(
-    "SELECT id, date, copy FROM content_plan WHERE client = ? AND post_id IS NULL AND network IN ('instagram','ambas') AND status IN ('aprobado','programado','por_aprobar','cambios') AND date <= date('now')")
+    "SELECT id, date, copy FROM content_plan WHERE client = ? AND post_id IS NULL AND network IN ('instagram','ambas') AND status IN ('aprobado','programado','por_aprobar','cambios') AND publish_state IS NULL AND date <= date('now')")
     .bind(client.slug).all();
   if (!plan.length) return 0;
   const { results: taken } = await env.DB.prepare('SELECT post_id FROM content_plan WHERE client = ? AND post_id IS NOT NULL').bind(client.slug).all();

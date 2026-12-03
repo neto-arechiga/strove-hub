@@ -24,7 +24,7 @@
 
   "triggers": {
     "crons": [
-      "0 * * * *",   // cada hora: ¿el sitio está arriba?
+      "* * * * *",   // cada minuto: publica los posts programados (y cada hora: ¿el sitio está arriba?)
       "0 10 * * *"   // 4:00 am Guadalajara: datos de GA4, Search Console y GitHub
     ]
   },

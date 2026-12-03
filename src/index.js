@@ -7,6 +7,7 @@ import { renderReport } from './report.js';
 import { discoverInstagram } from './meta.js';
 import { renderPreview } from './preview.js';
 import { handleMcp } from './mcp.js';
+import { publishPlan, publishAtOf, cannotPublish, missingScopes } from './publish.js';
 import dashboardHtml from './ui/dashboard.html';
 import formHtml from './ui/form.html';
 import approveHtml from './ui/aprobar.html';
@@ -20,7 +21,11 @@ async function ensureSchema(env) {
     .split(';').map((x) => x.trim()).filter(Boolean);
   await env.DB.batch(stmts.map((q) => env.DB.prepare(q)));
   // Columnas nuevas en tablas existentes (falla sin problema si ya existen)
-  for (const q of ['ALTER TABLE content_plan ADD COLUMN series TEXT', 'ALTER TABLE content_plan ADD COLUMN brief TEXT']) { try { await env.DB.prepare(q).run(); } catch { /* ya existe */ } }
+  for (const q of ['ALTER TABLE content_plan ADD COLUMN series TEXT', 'ALTER TABLE content_plan ADD COLUMN brief TEXT',
+    // Publicación desde el Hub: en_cola → publicando → publicado | error
+    'ALTER TABLE content_plan ADD COLUMN publish_state TEXT', 'ALTER TABLE content_plan ADD COLUMN publish_at TEXT',
+    'ALTER TABLE content_plan ADD COLUMN publish_error TEXT', 'ALTER TABLE content_plan ADD COLUMN published_url TEXT',
+    'ALTER TABLE content_plan ADD COLUMN ig_media_id TEXT', 'ALTER TABLE content_plan ADD COLUMN fb_post_id TEXT']) { try { await env.DB.prepare(q).run(); } catch { /* ya existe */ } }
   schemaReady = true;
 }
 
@@ -192,7 +197,9 @@ async function urgentItems(env) {
         "SELECT date, title, format, status FROM content_plan WHERE client = ? AND date BETWEEN ? AND ? AND status IN ('por_aprobar','cambios','aprobado','borrador') ORDER BY date")
         .bind(c.slug, today, in6).all();
       const toSchedule = plan.filter((p) => p.status === 'aprobado');
-      if (toSchedule.length) add(c, toSchedule.some((p) => p.date <= in3) ? 'alta' : 'media', `${toSchedule.length} post${toSchedule.length > 1 ? 's' : ''} aprobado${toSchedule.length > 1 ? 's' : ''} por programar en Meta (el primero sale ${dLabel(toSchedule[0].date)})`, 'redes', 'Programar');
+      if (toSchedule.length) add(c, toSchedule.some((p) => p.date <= in3) ? 'alta' : 'media', `${toSchedule.length} post${toSchedule.length > 1 ? 's' : ''} aprobado${toSchedule.length > 1 ? 's' : ''} sin programar (el primero sale ${dLabel(toSchedule[0].date)})`, 'redes', 'Programar');
+      const { results: failed } = await env.DB.prepare("SELECT title, format, publish_error FROM content_plan WHERE client = ? AND publish_state = 'error'").bind(c.slug).all();
+      for (const p of failed) add(c, 'alta', `No se publicó "${p.title || p.format}": ${String(p.publish_error || '').slice(0, 110)}`, 'redes', 'Revisar');
       for (const p of plan) {
         const what = p.title || p.format;
         if (p.status === 'cambios') add(c, 'alta', `El cliente pidió cambios en "${what}" (sale ${dLabel(p.date)})`, 'redes', 'Ver cambios');
@@ -279,7 +286,7 @@ async function clientDetail(env, c) {
 const PLAN_STATUSES = ['borrador', 'por_aprobar', 'cambios', 'aprobado', 'programado', 'publicado'];
 const PLAN_FORMATS = ['post', 'carrusel', 'reel', 'historia'];
 const PLAN_NETWORKS = ['instagram', 'facebook', 'ambas'];
-const PLAN_COLS = 'id, client, date, time, network, format, title, series, copy, brief, status, client_comment, reviewed_by, reviewed_at, post_id, created_by, created_at, updated_at';
+const PLAN_COLS = 'id, client, date, time, network, format, title, series, copy, brief, status, client_comment, reviewed_by, reviewed_at, post_id, created_by, created_at, updated_at, publish_state, publish_at, publish_error, published_url';
 
 function cleanPlan(body, partial) {
   const out = {};
@@ -449,6 +456,41 @@ async function handleForm(request, env, slug, url) {
   }
 }
 
+// ---------- cola de publicación ----------
+async function publishOne(env, id) {
+  // Reclama el post (si otro proceso ya lo tomó, no hace nada): así nunca se publica dos veces
+  const row = await env.DB.prepare(
+    `UPDATE content_plan SET publish_state = 'publicando', updated_at = ? WHERE id = ? AND publish_state = 'en_cola' RETURNING ${PLAN_COLS}, ig_media_id, fb_post_id, image IS NOT NULL AS has_image`)
+    .bind(now(), id).first();
+  if (!row) return { skipped: true };
+  try {
+    const c = getClient(row.client);
+    if (!c) throw new Error('Cliente no encontrado');
+    const r = await publishPlan(env, row, await withBrand(env, c));
+    await env.DB.prepare("UPDATE content_plan SET publish_state = 'publicado', status = 'publicado', post_id = COALESCE(?, post_id), published_url = COALESCE(?, published_url), publish_error = NULL, updated_at = ? WHERE id = ?")
+      .bind(r.igId || null, r.permalink || null, now(), id).run();
+    return { ok: true, ...r };
+  } catch (e) {
+    await env.DB.prepare("UPDATE content_plan SET publish_state = 'error', publish_error = ?, updated_at = ? WHERE id = ?").bind(String(e.message).slice(0, 400), now(), id).run();
+    return { ok: false, error: e.message };
+  }
+}
+
+async function publishDue(env) {
+  // Si algo se quedó "publicando" más de 15 min, se marca para revisar (no se reintenta solo para no duplicar)
+  await env.DB.prepare("UPDATE content_plan SET publish_state = 'error', publish_error = 'No se confirmó la publicación. Revisa Instagram antes de reintentar.' WHERE publish_state = 'publicando' AND updated_at < ?")
+    .bind(new Date(Date.now() - 15 * 60_000).toISOString()).run();
+  const { results } = await env.DB.prepare("SELECT id FROM content_plan WHERE publish_state = 'en_cola' AND publish_at <= ? ORDER BY publish_at LIMIT 10").bind(now()).all();
+  for (const { id } of results) {
+    try {
+      if (env.SELF) {
+        const token = await formToken(env, 'publish-' + id, 'internal');
+        await env.SELF.fetch(`https://hub.internal/internal/publish?id=${id}`, { method: 'POST', headers: { 'x-internal': token } });
+      } else await publishOne(env, id);
+    } catch { /* el siguiente sigue */ }
+  }
+}
+
 // ---------- router ----------
 // Cada cliente en su propia invocación: así ninguno choca con el límite de subrequests de Cloudflare
 async function syncAllSplit(env, days) {
@@ -472,6 +514,11 @@ export default {
     if (form) return handleForm(request, env, form[1], url);
     const apr = path.match(/^\/aprobar\/([a-z0-9-]+)(\/.*)?$/);
     if (apr) return handleApprove(request, env, apr[1], apr[2] || '', url);
+    const md = path.match(/^\/media\/(\d+)\/(\d+)\.jpg$/);
+    if (md && request.method === 'GET') {
+      if (!(await checkFormToken(env, `${md[1]}-${md[2]}`, url.searchParams.get('k'), 'media'))) return new Response('', { status: 404 });
+      return +md[2] === 0 ? planImage(env, +md[1]) : slideImage(env, +md[1], +md[2]);
+    }
     if (path === '/robots.txt') return new Response('User-agent: *\nDisallow: /\n');
     const lg = path.match(/^\/logo\/([a-z0-9-]+)$/);
     if (lg && request.method === 'GET') return serveLogo(env, lg[1], request);
@@ -491,6 +538,12 @@ export default {
       if (!(await checkFormToken(env, 'mcp', request.headers.get('x-internal'), 'internal'))) return json({ error: 'No' }, 403);
       try { return json(await discoverInstagram(env, url.searchParams.get('u') || '', Math.min(25, +url.searchParams.get('n') || 12))); }
       catch (e) { return json({ error: e.message }, 400); }
+    }
+
+    if (path === '/internal/publish' && request.method === 'POST') {
+      const id = url.searchParams.get('id') || '';
+      if (!(await checkFormToken(env, 'publish-' + id, request.headers.get('x-internal'), 'internal'))) return json({ error: 'No' }, 403);
+      return json(await publishOne(env, +id));
     }
 
     // Sincronización interna: el cron manda cada cliente en su propia invocación (vía service binding)
@@ -550,6 +603,16 @@ export default {
       if (pm && !pm[2] && request.method === 'PATCH') {
         const f = cleanPlan(await request.json(), true);
         if (!Object.keys(f).length) return json({ error: 'Nada que cambiar' }, 400);
+        const cur = await env.DB.prepare('SELECT date, time, publish_state FROM content_plan WHERE id = ?').bind(+pm[1]).first();
+        if (cur?.publish_state === 'publicando') return json({ error: 'Se está publicando en este momento; espera un minuto.' }, 409);
+        if (cur?.publish_state === 'en_cola') {
+          if (f.status && f.status !== 'programado') { f.publish_state = null; f.publish_at = null; }
+          else if (f.date || f.time !== undefined) {
+            const t = f.time !== undefined ? f.time : cur.time;
+            if (!t) return json({ error: 'Está programado: no le quites la hora (o cancélalo primero).' }, 400);
+            f.publish_at = publishAtOf(f.date || cur.date, t);
+          }
+        }
         const row = await env.DB.prepare(`UPDATE content_plan SET ${Object.keys(f).map((k) => k + ' = ?').join(', ')}, updated_at = ? WHERE id = ? RETURNING ${PLAN_COLS}`)
           .bind(...Object.values(f), now(), +pm[1]).first();
         return row ? json({ item: row }) : json({ error: 'No existe' }, 404);
@@ -557,6 +620,33 @@ export default {
       if (pm && !pm[2] && request.method === 'DELETE') {
         await env.DB.batch([env.DB.prepare('DELETE FROM content_plan WHERE id = ?').bind(+pm[1]), env.DB.prepare('DELETE FROM plan_slides WHERE plan_id = ?').bind(+pm[1])]);
         return json({ ok: true });
+      }
+
+      // Programar: el Hub lo publica solo a su hora
+      const pq = path.match(/^\/api\/plan\/(\d+)\/(schedule|unschedule)$/);
+      if (pq && request.method === 'POST') {
+        const row = await env.DB.prepare(`SELECT ${PLAN_COLS}, image IS NOT NULL AS has_image, (SELECT COUNT(*) FROM plan_slides s WHERE s.plan_id = content_plan.id) AS slides FROM content_plan WHERE id = ?`).bind(+pq[1]).first();
+        if (!row) return json({ error: 'No existe' }, 404);
+        if (row.publish_state === 'publicando') return json({ error: 'Se está publicando en este momento.' }, 409);
+        if (pq[2] === 'unschedule') {
+          if (row.publish_state === 'publicado') return json({ error: 'Ya se publicó.' }, 409);
+          const it = await env.DB.prepare(`UPDATE content_plan SET publish_state = NULL, publish_at = NULL, publish_error = NULL, status = 'aprobado', updated_at = ? WHERE id = ? RETURNING ${PLAN_COLS}`).bind(now(), row.id).first();
+          return json({ item: it });
+        }
+        const body = await request.json().catch(() => ({}));
+        if (!row.time && /^\d{2}:\d{2}$/.test(body.time || '')) row.time = body.time;
+        const why = cannotPublish(row);
+        if (why) return json({ error: why }, 400);
+        if (row.publish_state === 'publicado') return json({ error: 'Ya se publicó.' }, 409);
+        const at = publishAtOf(row.date, row.time);
+        if (Date.parse(at) < Date.now() - 60_000 && !body.now) return json({ error: 'Esa hora ya pasó. Cambia la fecha u hora, o publícalo ahora.', past: true }, 400);
+        const c = getClient(row.client);
+        if (!c || c.social === false) return json({ error: 'Este cliente no tiene redes conectadas.' }, 400);
+        const miss = await missingScopes(env);
+        if (miss.length) return json({ error: `Falta activar la publicación en Meta (permisos: ${miss.join(', ')}).` }, 400);
+        const it = await env.DB.prepare(`UPDATE content_plan SET time = ?, status = 'programado', publish_state = 'en_cola', publish_at = ?, publish_error = NULL, updated_at = ? WHERE id = ? RETURNING ${PLAN_COLS}`)
+          .bind(row.time, body.now ? now() : at, now(), row.id).first();
+        return json({ item: it });
       }
 
       const sl = path.match(/^\/api\/plan\/(\d+)\/slides(?:\/(\d+))?$/);
@@ -708,7 +798,9 @@ export default {
   async scheduled(event, env, ctx) {
     if (env.PUBLIC_ONLY === '1') return;
     await ensureSchema(env);
-    if (event.cron === '0 10 * * *') ctx.waitUntil(syncAllSplit(env, 10));
-    else ctx.waitUntil(uptimeAll(env));
+    if (event.cron === '0 10 * * *') return ctx.waitUntil(syncAllSplit(env, 10));
+    // Cada minuto: publica lo que ya tocó; cada hora en punto, además revisa que los sitios respondan
+    ctx.waitUntil(publishDue(env));
+    if (new Date(event.scheduledTime).getUTCMinutes() === 0) ctx.waitUntil(uptimeAll(env));
   },
 };
