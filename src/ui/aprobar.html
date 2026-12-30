@@ -27,6 +27,14 @@
   .group{margin:26px 0 12px}
   .item{background:var(--card);border:1px solid var(--line);border-radius:16px;overflow:hidden;margin-bottom:16px}
   .item img{display:block;width:100%;max-height:560px;object-fit:cover;background:#000}
+  .car{position:relative;background:#000}
+  .track{display:flex;overflow-x:auto;scroll-snap-type:x mandatory;scrollbar-width:none;overscroll-behavior-x:contain}
+  .track::-webkit-scrollbar{display:none}
+  .track:focus-visible{outline:2px solid var(--pur2);outline-offset:-2px}
+  .item .track img{flex:0 0 100%;width:100%;max-height:none;aspect-ratio:4/5;object-fit:contain;scroll-snap-align:center;scroll-snap-stop:always}
+  .num{position:absolute;top:12px;right:12px;background:rgba(0,0,0,.65);font-size:12px;font-weight:700;padding:5px 10px;border-radius:999px;pointer-events:none}
+  .car .nav{position:absolute;top:50%;transform:translateY(-50%);width:44px;height:44px;padding:0;background:rgba(0,0,0,.6);color:#fff;font-size:20px;line-height:1}
+  .car .prev{left:10px}.car .next{right:10px}.car .nav[hidden]{display:none}
   .noimg{aspect-ratio:4/3;display:grid;place-items:center;color:var(--mut);font-family:'Space Mono',monospace;font-size:12px;background:#0f0f0f}
   .body{padding:16px 18px 18px}
   .meta{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px}
@@ -72,12 +80,27 @@ function toast(m) { const t = $('#toast'); t.textContent = m; t.classList.add('o
 try { $('#name').value = localStorage.getItem('strove_name') || ''; } catch {}
 $('#name').addEventListener('change', (e) => { try { localStorage.setItem('strove_name', e.target.value); } catch {} });
 
+// Un carrusel se ve completo, deslizando; un post normal es una sola imagen
+function media(it) {
+  const q = `?k=${encodeURIComponent(K)}&v=${encodeURIComponent(it.updated_at || '')}`;
+  if (it.slides > 1) return `<div class="car"><div class="track" tabindex="0" role="group" aria-label="Carrusel de ${it.slides} láminas">${Array.from({ length: it.slides }, (_, n) =>
+    `<img src="${BASE}/img/${it.id}/${n + 1}${q}" alt="Lámina ${n + 1} de ${it.slides}" loading="lazy">`).join('')}</div>
+    <span class="num">1/${it.slides}</span><button class="nav prev" aria-label="Lámina anterior" hidden>‹</button><button class="nav next" aria-label="Lámina siguiente">›</button></div>`;
+  return it.has_image ? `<img src="${BASE}/img/${it.id}${q}" alt="${esc(it.title || 'Imagen del post')}" loading="lazy">` : '<div class="noimg">Imagen en camino</div>';
+}
+const slideAt = (t) => Math.round(t.scrollLeft / (t.clientWidth || 1));
+document.addEventListener('scroll', (e) => {
+  const t = e.target; if (!t.classList || !t.classList.contains('track')) return;
+  const n = slideAt(t), total = t.children.length, car = t.parentElement;
+  $('.num', car).textContent = `${n + 1}/${total}`; $('.prev', car).hidden = n === 0; $('.next', car).hidden = n === total - 1;
+}, true);
+
 function card(it) {
   const pending = it.status === 'por_aprobar' || it.status === 'cambios';
   const tag = it.status === 'por_aprobar' ? '<span class="tag st">Por aprobar</span>'
     : it.status === 'cambios' ? '<span class="tag ch">Pediste cambios</span>' : '<span class="tag ok">Aprobado ✓</span>';
   return `<article class="item" data-id="${it.id}">
-    ${it.has_image ? `<img src="${BASE}/img/${it.id}?k=${encodeURIComponent(K)}" alt="" loading="lazy">` : '<div class="noimg">Imagen en camino</div>'}
+    ${media(it)}
     <div class="body">
       <div class="meta">${tag}<span class="tag">${esc(FMT[it.format] || it.format)}</span><span class="tag">${esc(NET[it.network] || it.network)}</span></div>
       <div class="eyebrow" style="margin-bottom:8px">${esc(day(it.date, it.time))}</div>
@@ -85,7 +108,7 @@ function card(it) {
       <div class="copy">${esc(it.copy || '')}</div>
       ${it.client_comment ? `<div class="note">${esc(it.reviewed_by || 'Tú')}: ${esc(it.client_comment)}</div>` : ''}
       ${pending ? `<div class="acts"><button class="yes" data-a="aprobar">Aprobar</button><button class="no" data-a="cambios">Pedir cambios</button></div>
-        <textarea placeholder="¿Qué cambiamos? Ej. el copy, la foto, la fecha…" maxlength="1500"></textarea>
+        <textarea placeholder="¿Qué cambiamos? Ej. lámina 3: otra foto; el texto, la fecha…" maxlength="1500"></textarea>
         <button class="send">Enviar cambios</button>` : ''}
     </div></article>`;
 }
@@ -114,6 +137,8 @@ async function send(id, action, comment) {
 $('#list').addEventListener('click', (e) => {
   const art = e.target.closest('.item'); if (!art) return;
   const id = art.dataset.id;
+  const nav = e.target.closest('.nav');
+  if (nav) { const t = $('.track', art); t.scrollTo({ left: (slideAt(t) + (nav.classList.contains('next') ? 1 : -1)) * t.clientWidth, behavior: 'smooth' }); return; }
   if (e.target.dataset.a === 'aprobar') send(id, 'aprobar');
   if (e.target.dataset.a === 'cambios') { $('textarea', art).style.display = 'block'; $('.send', art).style.display = 'block'; $('textarea', art).focus(); }
   if (e.target.classList.contains('send')) send(id, 'cambios', $('textarea', art).value);

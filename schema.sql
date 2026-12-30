@@ -149,3 +149,21 @@ CREATE TABLE IF NOT EXISTS brands (
   cover      TEXT,               -- data URL de la foto de portada (opcional)
   updated_at TEXT NOT NULL
 );
+
+-- Pendientes que se anotan a mano desde Claude (los automáticos se calculan solos, no se guardan)
+CREATE TABLE IF NOT EXISTS tasks (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  client     TEXT,               -- vacío = de Strove en general
+  title      TEXT NOT NULL,
+  due_date   TEXT,               -- YYYY-MM-DD
+  created_at TEXT NOT NULL,
+  done_at    TEXT
+);
+
+-- Qué fotos se usaron en cada post, para no repetirlas
+CREATE TABLE IF NOT EXISTS photo_use (
+  client  TEXT NOT NULL,
+  photo   TEXT NOT NULL,         -- nombre del archivo
+  plan_id INTEGER NOT NULL,
+  PRIMARY KEY (client, photo, plan_id)
+);

@@ -743,13 +743,13 @@ async function drawCal(d, slug) {
   };
 }
 
-// Comprime la imagen en el navegador (máx. 1080 px) antes de subirla
+// Comprime la imagen en el navegador antes de subirla (máx. 1080 px de ancho y 1920 de alto: 1080 x 1350 en 4:5)
 function compress(file) {
   return new Promise((res, rej) => {
     const img = new Image(); const url = URL.createObjectURL(file);
-    img.onload = () => { const r = Math.min(1, 1080 / Math.max(img.width, img.height)); const cv = document.createElement('canvas');
+    img.onload = () => { const r = Math.min(1, 1080 / img.width, 1920 / img.height); const cv = document.createElement('canvas');
       cv.width = Math.round(img.width * r); cv.height = Math.round(img.height * r); cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
-      URL.revokeObjectURL(url); res(cv.toDataURL('image/jpeg', 0.82)); };
+      URL.revokeObjectURL(url); let q = 0.88, out = cv.toDataURL('image/jpeg', q); while (out.length > 1800000 && q > 0.5) { q -= 0.1; out = cv.toDataURL('image/jpeg', q); } res(out); };
     img.onerror = () => rej(new Error('No se pudo leer la imagen')); img.src = url;
   });
 }
@@ -818,8 +818,8 @@ function splitTags(caption) {
 }
 function capStats(v) {
   const tags = (String(v || '').match(/#[^\s#]+/g) || []).length; const n = String(v || '').length;
-  const warn = n > 2200 || tags > 30;
-  return { n, tags, warn, label: `${nf.format(n)}/2,200 · ${tags} hashtags${tags > 30 ? ' (máx. 30)' : ''}` };
+  const warn = n > 2200 || tags > 5;
+  return { n, tags, warn, label: `${nf.format(n)}/2,200 · ${tags} hashtags${tags > 5 ? ' (máx. 5)' : ''}` };
 }
 let BEST = {};
 async function drawProg(d, slug) {

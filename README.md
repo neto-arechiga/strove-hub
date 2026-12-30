@@ -31,6 +31,19 @@ Siguen después: Clarity y Bing por API (fase 3), resumen con IA, PDF y acceso p
 Los reels (video) todavía se programan en Meta: ahí usa *Lo programé en Meta*. Meta no deja leer lo programado en Business Suite para Instagram; por eso conviene programar desde el Hub.
 Si algo falla al publicar, el post queda con aviso rojo en *Lo urgente* y en la tarjeta, con el motivo y un botón **Reintentar** (nunca publica dos veces lo que ya salió).
 
+## Manejarlo desde Claude (sin abrir el Hub)
+El conector **Strove Hub** le deja a Claude hacer todo el ciclo del mes:
+
+| Le dices a Claude | Herramienta |
+|---|---|
+| "¿Qué tengo pendiente?" / "Recuérdame pedir las fotos el lunes" | `pendientes`, `anotar_pendiente`, `completar_pendiente` |
+| "Sube el carrusel de Canva a este post" | `subir_laminas` (descarga directo de Canva, JPG a 1080 px) |
+| "Dame el link para que lo apruebe el cliente" | `link_aprobacion` |
+| "Prográmalos" | `programar_posts` (solo lo aprobado; los reels siguen en Meta), `cancelar_programacion` |
+| "Guarda esto como regla de la marca" | `guardar_reglas` |
+
+Si cambias el arte de un post ya aprobado, regresa a *Por aprobar*. Al sumar herramientas, actualiza el conector en Claude para que las vea.
+
 ## Puesta en marcha (una sola vez, ~30 min)
 
 ### 1. Repo

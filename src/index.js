@@ -299,7 +299,7 @@ function cleanPlan(body, partial) {
   str('title', 120); str('copy', 2200); str('series', 80); str('brief', 4000);
   if (body.image !== undefined) {
     if (body.image && !/^data:image\/(jpeg|png|webp);base64,/.test(body.image)) throw new Error('Imagen no válida');
-    if (body.image && body.image.length > 1_400_000) throw new Error('La imagen es muy pesada');
+    if (body.image && body.image.length > 1_900_000) throw new Error('La imagen es muy pesada');
     out.image = body.image || null;
   }
   if (!partial && !out.date) throw new Error('Falta la fecha');
@@ -352,15 +352,17 @@ async function handleApprove(request, env, slug, rest, url) {
   if (rest === '/items' && request.method === 'GET') {
     const today = new Date().toISOString().slice(0, 10);
     const { results } = await env.DB.prepare(
-      `SELECT id, date, time, network, format, title, copy, status, client_comment, reviewed_by, reviewed_at, image IS NOT NULL AS has_image
+      `SELECT id, date, time, network, format, title, copy, status, client_comment, reviewed_by, reviewed_at, updated_at, image IS NOT NULL AS has_image,
+         (SELECT COUNT(*) FROM plan_slides s WHERE s.plan_id = content_plan.id) AS slides
        FROM content_plan WHERE client = ? AND status IN ('por_aprobar','cambios','aprobado','programado') AND date >= ? ORDER BY date, time`)
       .bind(slug, shift(today, -3)).all();
     return json({ items: results });
   }
-  const img = rest.match(/^\/img\/(\d+)$/);
+  const img = rest.match(/^\/img\/(\d+)(?:\/(\d+))?$/);
   if (img && request.method === 'GET') {
     const own = await env.DB.prepare("SELECT 1 FROM content_plan WHERE id = ? AND client = ? AND status != 'borrador'").bind(+img[1], slug).first();
-    return own ? planImage(env, +img[1]) : new Response('', { status: 404 });
+    if (!own) return new Response('', { status: 404 });
+    return img[2] ? slideImage(env, +img[1], +img[2]) : planImage(env, +img[1]);
   }
   const act = rest.match(/^\/(\d+)$/);
   if (act && request.method === 'POST') {
@@ -491,6 +493,42 @@ async function publishDue(env) {
   }
 }
 
+// Programa un post: queda en la cola y el cron lo publica a su hora.
+// soloAprobados: lo usa Claude, para que nunca salga algo que el cliente no aprobó.
+async function schedulePlan(env, id, { time, now: right, soloAprobados } = {}) {
+  const err = (error, status = 400, extra = {}) => ({ status, body: { error, ...extra } });
+  const row = await env.DB.prepare(`SELECT ${PLAN_COLS}, image IS NOT NULL AS has_image, (SELECT COUNT(*) FROM plan_slides s WHERE s.plan_id = content_plan.id) AS slides FROM content_plan WHERE id = ?`).bind(id).first();
+  if (!row) return err('No existe', 404);
+  if (row.publish_state === 'publicando') return err('Se está publicando en este momento.', 409);
+  if (row.publish_state === 'publicado') return err('Ya se publicó.', 409);
+  if (soloAprobados) {
+    if (row.publish_state === 'en_cola') return err('Ya está programado en el Hub.', 409);
+    if (row.status === 'programado') return err('Ya está marcado como programado en Meta; si se programa aquí saldría dos veces.', 409);
+    if (row.status !== 'aprobado') return err('El cliente todavía no lo aprueba.', 409);
+  }
+  if (!row.time && /^\d{2}:\d{2}$/.test(time || '')) row.time = time;
+  const why = cannotPublish(row);
+  if (why) return err(why);
+  const at = publishAtOf(row.date, row.time);
+  if (Date.parse(at) < Date.now() - 60_000 && !right) return err('Esa hora ya pasó. Cambia la fecha u hora, o publícalo ahora.', 400, { past: true });
+  const c = getClient(row.client);
+  if (!c || c.social === false) return err('Este cliente no tiene redes conectadas.');
+  const miss = await missingScopes(env);
+  if (miss.length) return err(`Falta activar la publicación en Meta (permisos: ${miss.join(', ')}).`);
+  const item = await env.DB.prepare(`UPDATE content_plan SET time = ?, status = 'programado', publish_state = 'en_cola', publish_at = ?, publish_error = NULL, updated_at = ? WHERE id = ? RETURNING ${PLAN_COLS}`)
+    .bind(row.time, right ? now() : at, now(), row.id).first();
+  return { status: 200, body: { item } };
+}
+async function unschedulePlan(env, id) {
+  const row = await env.DB.prepare('SELECT publish_state FROM content_plan WHERE id = ?').bind(id).first();
+  if (!row) return { status: 404, body: { error: 'No existe' } };
+  if (row.publish_state === 'publicando') return { status: 409, body: { error: 'Se está publicando en este momento.' } };
+  if (row.publish_state === 'publicado') return { status: 409, body: { error: 'Ya se publicó.' } };
+  if (!row.publish_state) return { status: 409, body: { error: 'No está programado en el Hub.' } };
+  const item = await env.DB.prepare(`UPDATE content_plan SET publish_state = NULL, publish_at = NULL, publish_error = NULL, status = 'aprobado', updated_at = ? WHERE id = ? RETURNING ${PLAN_COLS}`).bind(now(), id).first();
+  return { status: 200, body: { item } };
+}
+
 // ---------- router ----------
 // Cada cliente en su propia invocación: así ninguno choca con el límite de subrequests de Cloudflare
 async function syncAllSplit(env, days) {
@@ -527,7 +565,7 @@ export default {
     const mk = path.match(/^\/mcp\/([a-f0-9]{48})$/);
     if (mk && env.PUBLIC_ONLY === '1') {
       if (mk[1] !== (await mcpKey(env))) return new Response('No autorizado', { status: 401 });
-      return handleMcp(request, env, { CLIENTS, withBrand, monthCycle, bestTime, mxToday, shift, formToken });
+      return handleMcp(request, env, { CLIENTS, withBrand, monthCycle, bestTime, mxToday, shift, formToken, urgentItems });
     }
 
     // El Worker de clientes (strove-clientes) solo sirve las páginas públicas de arriba
@@ -538,6 +576,14 @@ export default {
       if (!(await checkFormToken(env, 'mcp', request.headers.get('x-internal'), 'internal'))) return json({ error: 'No' }, 403);
       try { return json(await discoverInstagram(env, url.searchParams.get('u') || '', Math.min(25, +url.searchParams.get('n') || 12))); }
       catch (e) { return json({ error: e.message }, 400); }
+    }
+
+    // Programar o cancelar desde Claude (el Worker público no tiene la llave de Meta)
+    const ish = path.match(/^\/internal\/(schedule|unschedule)\/(\d+)$/);
+    if (ish && request.method === 'POST') {
+      if (!(await checkFormToken(env, `${ish[1]}-${ish[2]}`, request.headers.get('x-internal'), 'internal'))) return json({ error: 'No' }, 403);
+      const res = ish[1] === 'schedule' ? await schedulePlan(env, +ish[2], { soloAprobados: true }) : await unschedulePlan(env, +ish[2]);
+      return json(res.body, res.status);
     }
 
     if (path === '/internal/publish' && request.method === 'POST') {
@@ -618,35 +664,15 @@ export default {
         return row ? json({ item: row }) : json({ error: 'No existe' }, 404);
       }
       if (pm && !pm[2] && request.method === 'DELETE') {
-        await env.DB.batch([env.DB.prepare('DELETE FROM content_plan WHERE id = ?').bind(+pm[1]), env.DB.prepare('DELETE FROM plan_slides WHERE plan_id = ?').bind(+pm[1])]);
+        await env.DB.batch([env.DB.prepare('DELETE FROM content_plan WHERE id = ?').bind(+pm[1]), env.DB.prepare('DELETE FROM plan_slides WHERE plan_id = ?').bind(+pm[1]), env.DB.prepare('DELETE FROM photo_use WHERE plan_id = ?').bind(+pm[1])]);
         return json({ ok: true });
       }
 
       // Programar: el Hub lo publica solo a su hora
       const pq = path.match(/^\/api\/plan\/(\d+)\/(schedule|unschedule)$/);
       if (pq && request.method === 'POST') {
-        const row = await env.DB.prepare(`SELECT ${PLAN_COLS}, image IS NOT NULL AS has_image, (SELECT COUNT(*) FROM plan_slides s WHERE s.plan_id = content_plan.id) AS slides FROM content_plan WHERE id = ?`).bind(+pq[1]).first();
-        if (!row) return json({ error: 'No existe' }, 404);
-        if (row.publish_state === 'publicando') return json({ error: 'Se está publicando en este momento.' }, 409);
-        if (pq[2] === 'unschedule') {
-          if (row.publish_state === 'publicado') return json({ error: 'Ya se publicó.' }, 409);
-          const it = await env.DB.prepare(`UPDATE content_plan SET publish_state = NULL, publish_at = NULL, publish_error = NULL, status = 'aprobado', updated_at = ? WHERE id = ? RETURNING ${PLAN_COLS}`).bind(now(), row.id).first();
-          return json({ item: it });
-        }
-        const body = await request.json().catch(() => ({}));
-        if (!row.time && /^\d{2}:\d{2}$/.test(body.time || '')) row.time = body.time;
-        const why = cannotPublish(row);
-        if (why) return json({ error: why }, 400);
-        if (row.publish_state === 'publicado') return json({ error: 'Ya se publicó.' }, 409);
-        const at = publishAtOf(row.date, row.time);
-        if (Date.parse(at) < Date.now() - 60_000 && !body.now) return json({ error: 'Esa hora ya pasó. Cambia la fecha u hora, o publícalo ahora.', past: true }, 400);
-        const c = getClient(row.client);
-        if (!c || c.social === false) return json({ error: 'Este cliente no tiene redes conectadas.' }, 400);
-        const miss = await missingScopes(env);
-        if (miss.length) return json({ error: `Falta activar la publicación en Meta (permisos: ${miss.join(', ')}).` }, 400);
-        const it = await env.DB.prepare(`UPDATE content_plan SET time = ?, status = 'programado', publish_state = 'en_cola', publish_at = ?, publish_error = NULL, updated_at = ? WHERE id = ? RETURNING ${PLAN_COLS}`)
-          .bind(row.time, body.now ? now() : at, now(), row.id).first();
-        return json({ item: it });
+        const r = pq[2] === 'schedule' ? await schedulePlan(env, +pq[1], await request.json().catch(() => ({}))) : await unschedulePlan(env, +pq[1]);
+        return json(r.body, r.status);
       }
 
       const sl = path.match(/^\/api\/plan\/(\d+)\/slides(?:\/(\d+))?$/);
